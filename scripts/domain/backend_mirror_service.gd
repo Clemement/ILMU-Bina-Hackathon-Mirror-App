@@ -169,12 +169,12 @@ func get_provenance(node_id: String) -> Dictionary:
 	var bridge_prov: String = str(n.extra_fields.get("bridge_provenance", ""))
 	return {
 		"node_id": n.id,
-		"user_words": uw if not uw.is_empty() else null,
+		"user_words": _str_or_null(uw),
 		"origin": str(n.extra_fields.get("frontend_origin", "drawing")),
 		"category": str(n.extra_fields.get("frontend_category", _meaning_to_category(n.meaning_state))),
 		"placed_by": str(n.extra_fields.get("placed_by", "generator")),
 		"asset": str(n.extra_fields.get("asset", "mark")),
-		"bridge_provenance": bridge_prov if bridge_on and not bridge_prov.is_empty() else null,
+		"bridge_provenance": _str_or_null(bridge_prov) if bridge_on else null,
 	}
 
 
@@ -846,13 +846,13 @@ func _node_dict(n: NodeScript) -> Dictionary:
 	var col: Color = Color.from_string(str(n.extra_fields.get("color", "#B8B4C8")), Color("#B8B4C8"))
 	return {
 		"id": n.id,
-		"stroke_group_id": n.stroke_group_id if not n.stroke_group_id.is_empty() else null,
-		"label": n.label if has_lbl else null,
+		"stroke_group_id": _str_or_null(n.stroke_group_id),
+		"label": _str_or_null(n.label) if has_lbl else null,
 		"category": str(n.extra_fields.get("frontend_category", _meaning_to_category(n.meaning_state))),
 		"status": str(n.extra_fields.get("frontend_status", "confirmed" if has_lbl else "unconfirmed")),
 		"source": str(n.extra_fields.get("frontend_source", "user" if has_lbl else "drawing")),
 		"origin": str(n.extra_fields.get("frontend_origin", "drawing")),
-		"user_words": uw if not uw.is_empty() else null,
+		"user_words": _str_or_null(uw),
 		"visual": {
 			"asset": str(n.extra_fields.get("asset", "mark")),
 			"size": float(n.extra_fields.get("frontend_size", clampf(n.size_scale, SIZE_MIN, SIZE_MAX))),
@@ -955,6 +955,12 @@ static func _read_json(path: String) -> Dictionary:
 		return {}
 	var parsed: Variant = JSON.parse_string(f.get_as_text())
 	return parsed as Dictionary if parsed is Dictionary else {}
+
+
+static func _str_or_null(s: String) -> Variant:
+	if s.is_empty():
+		return null
+	return s
 
 
 func _ok(extra: Dictionary = {}) -> Dictionary:

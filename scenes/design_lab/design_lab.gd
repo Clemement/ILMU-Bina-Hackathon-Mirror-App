@@ -40,8 +40,8 @@ var _base_themes: Dictionary = {}
 
 func _ready() -> void:
 	Loc.load_locale("en")
-	# Frontend talks only to MirrorService. Swap MockMirrorService for the backend implementation here.
-	app = AppState.new(MockMirrorService.new())
+	# Frontend talks only to MirrorService. Wired to the real BackendMirrorService implementation.
+	app = AppState.new(BackendMirrorService.new())
 	app.preset = _load_preset(DEFAULT_VARIANT)
 
 	diorama = DioramaView.new()

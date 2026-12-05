@@ -18,7 +18,7 @@ func check(cond: bool, name: String) -> void:
 
 
 func make_service() -> MirrorService:
-	return MockMirrorService.new()
+	return BackendMirrorService.new()
 
 
 func _initialize() -> void:

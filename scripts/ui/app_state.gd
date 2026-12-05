@@ -58,10 +58,10 @@ func _pull_prefs() -> void:
 	privacy_seen = bool(p.get("privacy_seen", false))
 
 
-## Dev-only: reset the mock backend and all frontend session state.
+## Dev-only: reset the backend fixture and all frontend session state.
 func reset_demo() -> void:
-	if service is MockMirrorService:
-		(service as MockMirrorService).reset_demo()
+	if service != null and service.has_method("reset_demo"):
+		service.call("reset_demo")
 	# Resetting demo data must not silently flip the user's comfort/accessibility settings.
 	for key: String in ["reduced_motion", "low_graphics", "hide_intense", "text_scale", "decorations", "local_set", "music_box_sound", "privacy_seen"]:
 		service.set_preference(key, get(key))
