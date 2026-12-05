@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "_note": "Optional, editable shape palette. Deliberately carries NO meanings: e.g. a rock may be a burden or stability, an island loneliness or solitude. The user decides. Display names live in content/locales/*.json under metaphor.<id>.",
+  "items": ["rock", "cloud", "tangled_line", "wall", "container", "island", "bridge", "path", "loop", "plant", "door", "anchor"]
+}

@@ -1,0 +1,14 @@
+PROFILE renderer=gl_compatibility adapter=NVIDIA GeForce RTX 2050 / NVIDIA
+PROFILE window=(360.0, 780.0)
+PROFILE variant=a screen=world frames=600 avg_ms=0.715 p50_ms=0.640 p95_ms=1.146 max_ms=1.549 draw_calls_total=73 primitives_total=5511 objects=202
+PROFILE   3d_visible draw_calls=36 primitives=2255 objects=36
+PROFILE variant=a screen=outcome frames=600 avg_ms=0.672 p50_ms=0.608 p95_ms=1.061 max_ms=1.526 draw_calls_total=68 primitives_total=5328 objects=440
+PROFILE   3d_visible draw_calls=29 primitives=1742 objects=29
+PROFILE variant=b screen=world frames=600 avg_ms=0.727 p50_ms=0.641 p95_ms=1.183 max_ms=1.971 draw_calls_total=72 primitives_total=5465 objects=202
+PROFILE   3d_visible draw_calls=35 primitives=1995 objects=35
+PROFILE variant=b screen=outcome frames=600 avg_ms=0.627 p50_ms=0.579 p95_ms=0.934 max_ms=1.479 draw_calls_total=67 primitives_total=5282 objects=440
+PROFILE   3d_visible draw_calls=28 primitives=1482 objects=28
+PROFILE variant=c screen=world frames=600 avg_ms=0.717 p50_ms=0.641 p95_ms=1.160 max_ms=1.975 draw_calls_total=73 primitives_total=5725 objects=203
+PROFILE   3d_visible draw_calls=36 primitives=2255 objects=36
+PROFILE variant=c screen=outcome frames=600 avg_ms=0.642 p50_ms=0.585 p95_ms=0.961 max_ms=1.611 draw_calls_total=68 primitives_total=5540 objects=440
+PROFILE   3d_visible draw_calls=29 primitives=1742 objects=29

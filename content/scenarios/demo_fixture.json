@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "_note": "SYNTHETIC demo fixture for the Phase 0 design lab. Not real user data.",
+  "world": {"id": "w-demo", "seed": 42, "generator_version": 1},
+  "nodes": [
+    {
+      "id": "n1", "stroke_group_id": "g1", "label": "Left out of weekend plans", "category": "situation",
+      "status": "confirmed", "source": "user", "origin": "drawing", "user_words": "Left out of weekend plans",
+      "visual": {"asset": "symbol:island", "size": 0.35, "color": "#B9C7A8", "position": [4.4, -0.35, 1.7], "detached": true, "placed_by": "user"},
+      "updated_at": "2026-12-04T00:00:00Z"
+    },
+    {
+      "id": "n2", "stroke_group_id": "g2", "label": "Lonely", "category": "feeling",
+      "status": "confirmed", "source": "user", "origin": "drawing", "user_words": "Lonely",
+      "visual": {"asset": "symbol:cloud", "size": 0.45, "color": "#C9D3EA", "position": [-1.3, 1.9, 0.2], "placed_by": "user"},
+      "updated_at": "2026-12-04T00:00:00Z"
+    },
+    {
+      "id": "n3", "stroke_group_id": "g3", "label": "Exam pressure", "category": "situation",
+      "status": "confirmed", "source": "user", "origin": "drawing", "user_words": "Exam pressure",
+      "visual": {"asset": "symbol:rock", "size": 0.5, "color": "#A79AB8", "position": [1.5, 0.0, -0.5], "placed_by": "generator"},
+      "updated_at": "2026-12-04T00:00:00Z"
+    },
+    {
+      "id": "n4", "stroke_group_id": "g4", "label": null, "category": "unknown",
+      "status": "unconfirmed", "source": "drawing", "origin": "drawing", "user_words": null,
+      "visual": {"asset": "sculpture", "size": 0.4, "color": "#B8B4C8", "position": [-1.5, 0.0, 1.2], "placed_by": "generator"},
+      "updated_at": "2026-12-04T00:00:00Z"
+    }
+  ],
+  "edges": [],
+  "suggestions": [
+    {"id": "s1", "from": "n3", "to_label": "family expectations", "to_label_key": "suggestion.family_expectations", "relation": "related_to", "status": "pending", "source": "rule_prompt"}
+  ],
+  "stroke_groups": [
+    {"id": "g1", "strokes": [{"points": [[0.78, 0.22], [0.86, 0.26], [0.88, 0.34], [0.82, 0.39], [0.74, 0.36], [0.71, 0.28], [0.78, 0.22]], "t_ms": [0, 40, 80, 120, 160, 200, 240], "color": "#2B2B33", "width": 0.013, "pressure": null}]},
+    {"id": "g2", "strokes": [{"points": [[0.2, 0.15], [0.3, 0.12], [0.4, 0.16]], "t_ms": [0, 60, 120], "color": "#2F5DA8", "width": 0.013, "pressure": null}]},
+    {"id": "g3", "strokes": [{"points": [[0.5, 0.7], [0.6, 0.66], [0.66, 0.74], [0.55, 0.78], [0.5, 0.7]], "t_ms": [0, 50, 100, 150, 200], "color": "#6A4C9C", "width": 0.024, "pressure": null}]},
+    {"id": "g4", "strokes": [{"points": [[0.25, 0.55], [0.28, 0.6], [0.24, 0.63], [0.3, 0.66]], "t_ms": [0, 30, 60, 90], "color": "#2B2B33", "width": 0.007, "pressure": null}]}
+  ],
+  "preferences": {"reduced_motion": false, "personal_vocabulary_opt_in": false}
+}

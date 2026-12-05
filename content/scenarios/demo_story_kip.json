@@ -1,0 +1,28 @@
+{
+  "_note": "SYNTHETIC demo story for the Phase 0 design lab. Not reviewed. The story engine owner replaces this format. Text lives in content/locales under the *_key ids.",
+  "id": "kip_weekend",
+  "version": 1,
+  "locale": "keys",
+  "reviewed_status": "unreviewed_demo",
+  "review": null,
+  "eligible_concerns": ["n1"],
+  "title_key": "explore.title",
+  "character_key": "explore.character",
+  "setup_key": "explore.setup",
+  "branches": [
+    {"id": "pause", "title_key": "branch.pause_title", "help_key": "branch.pause_help", "cost_key": "branch.pause_cost"},
+    {"id": "ask", "title_key": "branch.ask_title", "help_key": "branch.ask_help", "cost_key": "branch.ask_cost"},
+    {"id": "trusted", "title_key": "branch.trusted_title", "help_key": "branch.trusted_help", "cost_key": "branch.trusted_cost"}
+  ],
+  "outcomes": {
+    "pause": {"vignette": "pause", "text_key": "outcome.pause_text", "other_key": "outcome.pause_other", "offers_bridge": true},
+    "ask": {"vignette": "ask", "text_key": "outcome.ask_text", "other_key": "outcome.ask_other", "offers_bridge": true},
+    "trusted": {"vignette": "trusted", "text_key": "outcome.trusted_text", "other_key": "outcome.trusted_other", "offers_bridge": true}
+  },
+  "steps": [
+    {"id": "write", "label_key": "outcome.step_write"},
+    {"id": "message", "label_key": "outcome.step_message"},
+    {"id": "trusted_adult", "label_key": "outcome.step_trusted_adult"},
+    {"id": "rest", "label_key": "outcome.step_rest"}
+  ]
+}
