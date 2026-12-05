@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MirrorApp Android Privacy Manifest Snippet (Requirements 1.5, 21.4, 21.13, 21.14)
+  Merge these attributes into the Android Gradle build template's AndroidManifest.xml
+  alongside res/xml/mirror_data_extraction_rules.xml (excluding all files/sharedprefs/databases).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="my.mirror.app">
+
+    <!-- Zero network, camera, microphone, location, or contacts permissions declared (Req 1.5, 21.13). -->
+
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/mirror_data_extraction_rules">
+
+        <!--
+          data_extraction_rules XML template (res/xml/mirror_data_extraction_rules.xml):
+          <data-extraction-rules>
+              <cloud-backup>
+                  <exclude domain="root" path="." />
+                  <exclude domain="file" path="." />
+                  <exclude domain="database" path="." />
+                  <exclude domain="sharedpref" path="." />
+                  <exclude domain="external" path="." />
+              </cloud-backup>
+              <device-transfer>
+                  <exclude domain="root" path="." />
+                  <exclude domain="file" path="." />
+                  <exclude domain="database" path="." />
+                  <exclude domain="sharedpref" path="." />
+                  <exclude domain="external" path="." />
+              </device-transfer>
+          </data-extraction-rules>
+        -->
+
+        <activity
+            android:name="com.mirrorapp.privacy.MirrorPrivacyActivity"
+            android:excludeFromRecents="false"
+            android:exported="true" />
+    </application>
+</manifest>

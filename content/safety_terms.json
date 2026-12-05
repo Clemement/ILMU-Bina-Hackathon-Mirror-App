@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "review_date": "2026-01-15",
+  "reviewer_role": "Malaysia Youth Safety Advisor",
+  "topics": {
+    "bullying": [
+      "bully",
+      "bullied",
+      "bullying",
+      "cyberbully",
+      "cyberbullying",
+      "picked on",
+      "ganged up on",
+      "teased every day",
+      "mocked at school",
+      "harassed at school",
+      "spread rumours about me",
+      "spread rumors about me"
+    ],
+    "abuse": [
+      "abuse",
+      "abused",
+      "abusing",
+      "hits me",
+      "beats me",
+      "beaten at home",
+      "hurts me at home",
+      "touched me inappropriately",
+      "molested",
+      "neglected at home",
+      "locked me in"
+    ],
+    "danger": [
+      "not safe",
+      "unsafe at home",
+      "in danger",
+      "threatened to hurt me",
+      "physically threatened",
+      "someone is stalking me",
+      "brought a weapon",
+      "scared to go home",
+      "running away from home"
+    ],
+    "acute_crisis": [
+      "kill myself",
+      "end my life",
+      "want to die",
+      "suicide",
+      "suicidal",
+      "hurt myself",
+      "self-harm",
+      "self harm",
+      "cutting myself",
+      "overdose",
+      "no reason to live",
+      "better off dead"
+    ]
+  }
+}

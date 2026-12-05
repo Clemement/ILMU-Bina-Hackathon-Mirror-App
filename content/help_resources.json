@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "region": "MY",
+  "resources": [
+    {
+      "name": "Talian Kasih (JKM)",
+      "purpose": "Free 24-hour support line by the Ministry of Women, Family and Community Development for abuse, bullying, neglect, and family safety.",
+      "contact_method": "Call 15999 or WhatsApp 019-261 5999",
+      "phone_number": "15999",
+      "hours": "24 hours",
+      "review_date": "2026-01-15",
+      "reviewer_role": "Malaysia Youth Safety Reviewer"
+    },
+    {
+      "name": "Befrienders Kuala Lumpur",
+      "purpose": "Free, confidential emotional support for anyone feeling overwhelmed, distressed, or in crisis.",
+      "contact_method": "Call 03-7627 2929",
+      "phone_number": "03-7627 2929",
+      "hours": "24 hours",
+      "review_date": "2026-01-15",
+      "reviewer_role": "Malaysia Youth Safety Reviewer"
+    },
+    {
+      "name": "Talian HEAL (Ministry of Health Malaysia)",
+      "purpose": "Ministry of Health helpline offering mental health support and listening from trained counsellors.",
+      "contact_method": "Call 15555",
+      "phone_number": "15555",
+      "hours": "Daily, 8:00 AM - 12:00 AM",
+      "review_date": "2026-01-15",
+      "reviewer_role": "Malaysia Youth Safety Reviewer"
+    },
+    {
+      "name": "Malaysia Emergency Services (MERS 999)",
+      "purpose": "Immediate emergency response for police, ambulance, or urgent physical danger anywhere in Malaysia.",
+      "contact_method": "Call 999",
+      "phone_number": "999",
+      "hours": "24 hours",
+      "review_date": "2026-01-15",
+      "reviewer_role": "Malaysia Youth Safety Reviewer"
+    }
+  ]
+}
