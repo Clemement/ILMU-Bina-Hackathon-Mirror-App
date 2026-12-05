@@ -28,6 +28,7 @@ func _initialize() -> void:
 	_test_suggestions(script_res)
 	_test_explore_and_acute_crisis_safety(script_res)
 	_test_preferences_deletion_and_persistence(script_res)
+	_test_review_fixes_persistence_safety_and_edge_cases(script_res)
 
 	print("RESULT %d/%d passed" % [_count - _fails, _count])
 	quit(1 if _fails > 0 else 0)
@@ -281,4 +282,136 @@ func _test_preferences_deletion_and_persistence(svc_script: Resource) -> void:
 	check(bool(del_all.get("ok", false)) and str(del_all.get("scope", "")) == "all", "delete_all_data returns ok")
 	check((svc.get_world().get("nodes", []) as Array).is_empty() and svc.list_pending_suggestions().is_empty(), "delete_all_data clears nodes and suggestions")
 	check(not svc.call("get_graph_repository").call("has_saved_graph"), "delete_all_data wipes persisted storage")
+
+
+func _test_review_fixes_persistence_safety_and_edge_cases(svc_script: Resource) -> void:
+	var PlaintextScript: GDScript = load("res://scripts/persistence/plaintext_local_backend.gd") as GDScript
+	var CryptoStubScript: GDScript = load("res://scripts/persistence/in_memory_crypto_stub.gd") as GDScript
+	var BridgeScript: GDScript = load("res://scripts/persistence/android_keystore_bridge.gd") as GDScript
+	var EncryptedScript: GDScript = load("res://scripts/persistence/encrypted_keystore_backend.gd") as GDScript
+
+	# Real temp directory on disk so atomic .dat/.tmp writes and delete_all_data file removal are verified
+	var tmp_dir: String = ProjectSettings.globalize_path("user://test_backend_review_fixes")
+	DirAccess.make_dir_recursive_absolute(tmp_dir)
+	var raw_disk: RefCounted = PlaintextScript.new(tmp_dir, false)
+	var stub: RefCounted = CryptoStubScript.new()
+	var bridge: RefCounted = BridgeScript.new(stub)
+	var enc_disk: RefCounted = EncryptedScript.new(raw_disk, bridge)
+
+	# Fix C1 + C3 + C4 + I2 + I3:
+	# - Connected edge & accepted suggestion persist & reload cleanly (C1)
+	# - 75-char label (>60, <=80) creates, renames, persists, and reloads cleanly (C4)
+	# - Relaunch advances _id_counter so creating a new node never hits duplicate_id (C3)
+	# - Prior-session nodes survive delete_session() after relaunch (I2)
+	# - CanvasBuffer colliding group_id "g2" does not overwrite fixture "g2" (I3)
+	var svc1: MirrorService = svc_script.new(enc_disk, true) as MirrorService
+	var c_edge: Dictionary = svc1.connect_nodes("n2", "n3", "related_to")
+	check(bool(c_edge.get("ok", false)), "fix C1: connect_nodes succeeds on persistent backend")
+	var acc: Dictionary = svc1.answer_suggestion("s1", "yes")
+	check(bool(acc.get("ok", false)) and str((acc.edge as Dictionary).get("provenance", "")) == "suggestion_accepted_by_user", "fix C1: accepted suggestion persists with frontend provenance")
+
+	var long_label: String = "A very long seventy-five character concern label that exceeds sixty chars!!"
+	var long_made: Dictionary = svc1.create_node_from_clarification({
+		"source": "drawing",
+		"choice": "custom",
+		"words": long_label,
+		"stroke_group": {
+			"id": "g2", # Intentionally collides with fixture n2's stroke_group_id "g2"
+			"aspect": 0.46,
+			"strokes": [{"points": [[0.5, 0.5]], "t_ms": [0], "color": "#2B2B33", "width": 0.013, "pressure": null, "stamp": "star", "size": [0.1, 0.1]}]
+		}
+	})
+	check(bool(long_made.get("ok", false)), "fix C4/I3: 75-char label with colliding g2 succeeds")
+	var long_id: String = str((long_made.get("node", {}) as Dictionary).get("id", ""))
+	check(str((long_made.get("node", {}) as Dictionary).get("label", "")) == long_label, "fix C4: 75-char label preserved intact")
+	var colliding_gid: String = str((long_made.get("node", {}) as Dictionary).get("stroke_group_id", ""))
+	check(colliding_gid != "g2" and not svc1.get_stroke_group("g2").is_empty(), "fix I3: colliding 'g2' allocated fresh id without overwriting fixture g2")
+
+	# Rename to 72-char label and verify persistence survives
+	var long_rename: String = "Renamed concern with seventy two characters that must still save cleanly"
+	var ren72: Dictionary = svc1.rename_node("n2", long_rename)
+	check(bool(ren72.get("ok", false)) and str((ren72.get("node", {}) as Dictionary).get("label", "")) == long_rename, "fix C4: 72-char rename persists cleanly")
+
+	# Reload Session 2 from encrypted disk file
+	var svc2: MirrorService = svc_script.new(enc_disk, true) as MirrorService
+	check((svc2.get_world().get("edges", []) as Array).size() == 2, "fix C1: both confirmed edges persisted and reloaded from encrypted disk")
+	check(str(svc2.get_node("n2").get("label", "")) == long_rename, "fix C4: 72-char renamed label persisted and reloaded")
+	check(str(svc2.get_node(long_id).get("label", "")) == long_label, "fix C4: 75-char created label persisted and reloaded")
+
+	# Fix C3: Creating a new node in Session 2 must NOT collide with n101/n102
+	var s2_node_res: Dictionary = svc2.create_node_from_clarification({"source": "text", "choice": "feeling", "words": "Session 2 node", "text": "Session 2 node"})
+	check(bool(s2_node_res.get("ok", false)), "fix C3: creating node after reload succeeds without duplicate_id")
+	var s2_id: String = str((s2_node_res.get("node", {}) as Dictionary).get("id", ""))
+	check(s2_id != long_id and not s2_id.is_empty(), "fix C3: Session 2 node gets fresh non-colliding ID")
+
+	# Fix I2: delete_session in Session 2 removes ONLY s2_id, keeping Session 1's long_id!
+	var ds2: Dictionary = svc2.delete_session()
+	check(bool(ds2.get("ok", false)) and svc2.get_node(s2_id).is_empty() and not svc2.get_node(long_id).is_empty(), "fix I2: delete_session keeps prior-session persisted nodes")
+
+	# Fix I1: remove_node permanently removes StrokeGroup from Graph.stroke_groups so get_stroke_group returns {}
+	var rm_long: Dictionary = svc2.remove_node(long_id)
+	check(bool(rm_long.get("ok", false)), "fix I1: remove_node succeeds on drawn node")
+	check(svc2.get_stroke_group(colliding_gid).is_empty(), "fix I1: deleted node's stroke_group is gone from get_stroke_group and Graph.stroke_groups")
+
+	# Fix C2: Mid-write failure rolls back in-memory state, emits no world_changed, and leaves prior disk file intact
+	var changes_c2: Array[int] = [0]
+	svc2.world_changed.connect(func() -> void: changes_c2[0] += 1)
+	var before_label: String = str(svc2.get_node("n3").get("label", ""))
+	raw_disk.set("fail_during_write", true)
+	var fail_ren: Dictionary = svc2.rename_node("n3", "Should Roll Back")
+	check(not bool(fail_ren.get("ok", true)), "fix C2: rename_node returns ok=false when save_graph fails mid-write")
+	check(str(svc2.get_node("n3").get("label", "")) == before_label, "fix C2: failed save rolls back in-memory node mutation")
+	check(changes_c2[0] == 0, "fix C2: failed save does not emit world_changed")
+	var fail_pref: Dictionary = svc2.set_preference("low_graphics", true)
+	check(not bool(fail_pref.get("ok", true)) and not bool(svc2.get_preferences().get("low_graphics", false)), "fix C2: set_preference rolls back when save fails")
+	raw_disk.set("fail_during_write", false)
+
+	# Verify prior encrypted file on disk is still readable & intact after failed write
+	var svc_verify_disk: MirrorService = svc_script.new(enc_disk, true) as MirrorService
+	check(str(svc_verify_disk.get_node("n3").get("label", "")) == before_label, "fix C2: mid-write failure left prior saved disk bytes intact")
+
+	# Fix C5: Corrupted/unreadable load_graph() fails closed into memory-only mode without overwriting disk file
+	var saved_dat_path: String = str(raw_disk.call("get_file_path", "mirror_graph"))
+	var bytes_before_fail_load: PackedByteArray = FileAccess.get_file_as_bytes(saved_dat_path)
+	stub.set("fail_decrypt", true)
+	var svc_corrupt_load: MirrorService = svc_script.new(enc_disk, true) as MirrorService
+	svc_corrupt_load.create_node_from_clarification({"source": "text", "choice": "thought", "words": "Memory only note", "text": "Memory only note"})
+	var bytes_after_fail_load: PackedByteArray = FileAccess.get_file_as_bytes(saved_dat_path)
+	check(bytes_before_fail_load == bytes_after_fail_load, "fix C5: failed load enters memory-only mode and never overwrites existing encrypted file")
+	stub.set("fail_decrypt", false)
+
+	# Fix I5: "My drawing" restoration works for shape:<id>, symbol:<id>, and signpost (not just sculpture)
+	var svc_assets: MirrorService = svc_script.new() as MirrorService
+	var shape_node: Dictionary = svc_assets.create_node_from_clarification({
+		"source": "drawing", "choice": "thought", "words": "Star shape",
+		"stroke_group": {"id": "g-star", "aspect": 0.46, "strokes": [{"points": [[0.5, 0.5]], "t_ms": [0], "color": "#2B2B33", "width": 0.013, "pressure": null, "stamp": "star", "size": [0.1, 0.1]}]}
+	})
+	var sh_id: String = str((shape_node.node as Dictionary).id)
+	svc_assets.set_node_style(sh_id, {"asset": "mark"})
+	var sh_rest: Dictionary = svc_assets.set_node_style(sh_id, {"asset": "drawing"})
+	check(str(((sh_rest.node as Dictionary).visual as Dictionary).asset) == "shape:star", "fix I5: asset='drawing' restores shape:star")
+
+	var sym_node: Dictionary = svc_assets.create_node_from_clarification({
+		"source": "drawing", "choice": "thought", "words": "Anchor sym",
+		"stroke_group": {"id": "g-sym", "aspect": 0.46, "strokes": [{"points": [[0.5, 0.5]], "t_ms": [0], "color": "#2B2B33", "width": 0.013, "pressure": null, "stamp": "anchor", "size": [0.1, 0.1]}]}
+	})
+	var sym_id: String = str((sym_node.node as Dictionary).id)
+	svc_assets.set_node_style(sym_id, {"asset": "mark"})
+	var sym_rest: Dictionary = svc_assets.set_node_style(sym_id, {"asset": "drawing"})
+	check(str(((sym_rest.node as Dictionary).visual as Dictionary).asset) == "symbol:anchor", "fix I5: asset='drawing' restores symbol:anchor")
+
+	var txt_node: Dictionary = svc_assets.create_node_from_clarification({"source": "text", "choice": "thought", "words": "Typed note", "text": "Typed note"})
+	var txt_id: String = str((txt_node.node as Dictionary).id)
+	svc_assets.set_node_style(txt_id, {"asset": "symbol:wall"})
+	var txt_rest: Dictionary = svc_assets.set_node_style(txt_id, {"asset": "drawing"})
+	check(str(((txt_rest.node as Dictionary).visual as Dictionary).asset) == "signpost", "fix I5: asset='drawing' restores signpost for text node")
+
+	# Fix I5: delete_all_data wipes .dat/.tmp on disk AND preserves accessibility preferences in session
+	svc2.set_preference("reduced_motion", true)
+	var da_disk: Dictionary = svc2.delete_all_data()
+	check(bool(da_disk.get("ok", false)) and not FileAccess.file_exists(saved_dat_path), "fix I5: delete_all_data removes persisted .dat file from disk")
+	check(bool(svc2.get_preferences().get("reduced_motion", false)), "fix I5: delete_all_data preserves accessibility preferences in session")
+
+	# Cleanup temp dir
+	DirAccess.remove_absolute(tmp_dir)
 

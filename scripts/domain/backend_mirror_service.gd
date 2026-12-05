@@ -59,9 +59,11 @@ var _steps: Array[String] = []
 var _personal_vocabulary: Array[String] = []
 var _suggestions: Array[Dictionary] = []
 var _stroke_group_payloads: Dictionary = {} # group_id -> Dictionary
+var _session_node_ids: Dictionary = {} # node_id -> true (ephemeral, never persisted)
 var _id_counter: int = 100
 var _world_id: String = "w-demo"
 var _persist_on_mutate: bool = false
+var _last_load_error: String = ""
 
 
 func _init(
@@ -105,8 +107,13 @@ func reset_demo() -> void:
 	_story = _read_json(STORY_PATH)
 	_steps.clear()
 	_personal_vocabulary.clear()
+	_session_node_ids.clear()
 	_load_fixture_json(FIXTURE_PATH)
 	world_changed.emit()
+
+
+func get_last_load_error() -> String:
+	return _last_load_error
 
 
 func get_graph_service() -> GraphServiceScript:
@@ -204,10 +211,11 @@ func create_node_from_clarification(payload: Dictionary) -> Dictionary:
 	if choice.is_empty() or choice == "skip":
 		return _err("invalid_choice")
 
+	var snap: Dictionary = _capture_snapshot()
 	var words: String = str(payload.get("words", "")).strip_edges().left(80)
 	var origin: String = "text" if str(payload.get("source", "")) == "text" else "drawing"
 	var group: Dictionary = payload.get("stroke_group", {}) as Dictionary if payload.get("stroke_group") is Dictionary else {}
-	var group_id: String = str(group.get("id", "")) if origin == "drawing" else ""
+	var raw_group_id: String = str(group.get("id", "")) if origin == "drawing" else ""
 
 	var category: String = "unknown"
 	var status: String = "unconfirmed"
@@ -224,6 +232,10 @@ func create_node_from_clarification(payload: Dictionary) -> Dictionary:
 		status = "confirmed"
 
 	var node_id: String = _next_id("n")
+	var gid_key: String = ""
+	if origin == "drawing" and not group.is_empty():
+		gid_key = _allocate_unique_group_id(raw_group_id)
+
 	var asset: String = "signpost" if origin == "text" else (ObjectShapesScript.asset_for_group(group) if not group.is_empty() else "mark")
 	var show_as: String = str(payload.get("show_as", ""))
 	if not show_as.is_empty() and show_as != "drawing" and ObjectShapesScript.is_valid_asset(show_as):
@@ -243,21 +255,24 @@ func create_node_from_clarification(payload: Dictionary) -> Dictionary:
 
 	var domain_source: String = NodeScript.SOURCE_TEEN_LABEL if not final_label.is_empty() else NodeScript.SOURCE_STROKE_GROUP
 	var meaning_state: String = _category_to_meaning(category)
+	var domain_label: String = final_label.left(GraphServiceScript.MAX_LABEL_LENGTH)
 	var add_res: ResultScript = _graph_service.add_node(
-		final_label,
+		domain_label,
 		NodeScript.DEFAULT_IMPORTANCE,
 		domain_source,
-		group_id,
+		gid_key,
 		meaning_state,
 		node_id
 	)
 	if add_res.is_err():
+		_restore_snapshot(snap)
 		return _err("invalid_choice")
 
 	var n: NodeScript = add_res.value as NodeScript
 	n.position = Vector2(pos3.x, pos3.z)
 	n.size_scale = clampf(0.5, NodeScript.MIN_SIZE_SCALE, NodeScript.MAX_SIZE_SCALE)
 	n.updated_at = _now_iso()
+	n.extra_fields["frontend_label"] = final_label
 	n.extra_fields["frontend_category"] = category
 	n.extra_fields["frontend_status"] = status
 	n.extra_fields["frontend_source"] = "user" if not final_label.is_empty() else origin
@@ -272,10 +287,9 @@ func create_node_from_clarification(payload: Dictionary) -> Dictionary:
 	n.extra_fields["bridge_to_main"] = false
 	n.extra_fields["bridge_provenance"] = ""
 	n.extra_fields["placed_by"] = "generator"
-	n.extra_fields["created_this_session"] = true
+	_session_node_ids[n.id] = true
 
 	if origin == "drawing" and not group.is_empty():
-		var gid_key: String = group_id if not group_id.is_empty() else _next_id("g")
 		n.stroke_group_id = gid_key
 		var stored_group: Dictionary = group.duplicate(true)
 		stored_group["id"] = gid_key
@@ -285,7 +299,9 @@ func create_node_from_clarification(payload: Dictionary) -> Dictionary:
 	if bool(_prefs.get("personal_vocabulary_opt_in", false)) and not final_label.is_empty():
 		_personal_vocabulary.append(final_label)
 
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(n.id)
 
 
@@ -293,14 +309,18 @@ func rename_node(node_id: String, label: String) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null:
 		return _err("unknown_node")
+	var snap: Dictionary = _capture_snapshot()
 	var clean: String = label.strip_edges().left(80)
-	n.label = clean
+	n.label = clean.left(GraphServiceScript.MAX_LABEL_LENGTH)
+	n.extra_fields["frontend_label"] = clean
 	n.extra_fields["user_words"] = clean
 	if not clean.is_empty():
 		n.extra_fields["frontend_status"] = "confirmed"
 		n.extra_fields["frontend_source"] = "user"
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -310,12 +330,15 @@ func set_node_category(node_id: String, category: String) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null:
 		return _err("unknown_node")
+	var snap: Dictionary = _capture_snapshot()
 	n.meaning_state = _category_to_meaning(category)
 	n.extra_fields["frontend_category"] = category
 	if category != "unknown":
 		n.extra_fields["frontend_status"] = "confirmed"
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -331,6 +354,7 @@ func move_node(node_id: String, delta: Array) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null:
 		return _err("unknown_node")
+	var snap: Dictionary = _capture_snapshot()
 	var cur: Vector3 = _get_pos3(n)
 	var detached: bool = bool(n.extra_fields.get("detached", false))
 	var next_pos: Vector3 = _clamp_position(cur + Vector3(float(delta[0]), float(delta[1]), float(delta[2])), detached)
@@ -339,7 +363,9 @@ func move_node(node_id: String, delta: Array) -> Dictionary:
 	n.extra_fields["position_3d"] = [next_pos.x, next_pos.y, next_pos.z]
 	n.extra_fields["placed_by"] = "user"
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -349,13 +375,16 @@ func resize_node(node_id: String, delta: float) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null:
 		return _err("unknown_node")
+	var snap: Dictionary = _capture_snapshot()
 	var cur_size: float = float(n.extra_fields.get("frontend_size", clampf(n.size_scale, SIZE_MIN, SIZE_MAX)))
 	var next_size: float = clampf(cur_size + delta, SIZE_MIN, SIZE_MAX)
 	n.extra_fields["frontend_size"] = next_size
 	n.size_scale = clampf(next_size, NodeScript.MIN_SIZE_SCALE, NodeScript.MAX_SIZE_SCALE)
 	n.overrides["size"] = true
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -374,6 +403,7 @@ func set_node_style(node_id: String, style: Dictionary) -> Dictionary:
 			return _err("invalid_asset")
 		apply_asset = true
 
+	var snap: Dictionary = _capture_snapshot()
 	if apply_asset:
 		n.extra_fields["asset"] = resolved_asset
 		n.overrides["style"] = true
@@ -384,7 +414,9 @@ func set_node_style(node_id: String, style: Dictionary) -> Dictionary:
 		n.overrides["style"] = true
 
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -392,9 +424,12 @@ func set_node_hidden(node_id: String, hidden: bool) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null:
 		return _err("unknown_node")
+	var snap: Dictionary = _capture_snapshot()
 	_graph_service.set_hidden(node_id, hidden)
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -402,38 +437,50 @@ func remove_node(node_id: String) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null:
 		return _err("unknown_node")
+	var snap: Dictionary = _capture_snapshot()
 	var removed_edges: Array = []
 	for e: EdgeScript in _graph_service.get_graph().edges:
 		if e.from_id == node_id or e.to_id == node_id:
 			removed_edges.append(e.id)
 	var old_gid: String = n.stroke_group_id
 	_graph_service.delete_node(node_id)
+	_session_node_ids.erase(node_id)
 	if not old_gid.is_empty():
-		_stroke_group_payloads.erase(old_gid)
+		_remove_domain_stroke_group(old_gid)
 	var keep_s: Array[Dictionary] = []
 	for s: Dictionary in _suggestions:
 		if str(s.get("from", "")) != node_id:
 			keep_s.append(s)
 	_suggestions = keep_s
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _ok({"removed_edges": removed_edges})
 
 
 func connect_nodes(from_id: String, to_id: String, relation: String) -> Dictionary:
+	var snap: Dictionary = _capture_snapshot()
 	var res: ResultScript = _graph_service.connect_nodes(from_id, to_id, true)
 	if res.is_err():
+		_restore_snapshot(snap)
 		return _err("not_connected")
 	var e: EdgeScript = res.value as EdgeScript
 	var rel: String = relation if not relation.strip_edges().is_empty() else "related_to"
 	e.relation = rel
-	e.provenance = "user"
-	_persist_and_notify()
+	e.provenance = EdgeScript.PROVENANCE_TEEN_CONFIRMED
+	e.extra_fields["frontend_provenance"] = "user"
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _ok({"edge": _edge_dict(e)})
 
 
 func disconnect_edge(edge_id: String) -> Dictionary:
+	var snap: Dictionary = _capture_snapshot()
 	_graph_service.disconnect_edge(edge_id)
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _ok()
 
 
@@ -441,10 +488,13 @@ func set_bridge(node_id: String, on: bool, provenance: String) -> Dictionary:
 	var n: NodeScript = _graph_service.get_graph().find_node(node_id)
 	if n == null or not bool(n.extra_fields.get("detached", false)):
 		return _err("not_detached")
+	var snap: Dictionary = _capture_snapshot()
 	n.extra_fields["bridge_to_main"] = on
 	n.extra_fields["bridge_provenance"] = provenance if on else ""
 	n.updated_at = _now_iso()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _node_result(node_id)
 
 
@@ -474,20 +524,26 @@ func answer_suggestion(suggestion_id: String, answer: String) -> Dictionary:
 		return _err("unknown_suggestion")
 
 	if answer == "no":
+		var snap_no: Dictionary = _capture_snapshot()
 		_suggestions[target_idx]["status"] = "declined"
-		_persist_and_notify()
+		var save_no: ResultScript = _persist_and_notify(snap_no)
+		if save_no.is_err():
+			return _err(save_no.error_code if not save_no.error_code.is_empty() else "save_failed")
 		return _ok({"status": "declined"})
 
 	if answer == "later":
+		var snap_l: Dictionary = _capture_snapshot()
 		_suggestions[target_idx]["status"] = "pending"
-		_persist_and_notify()
+		var save_l: ResultScript = _persist_and_notify(snap_l)
+		if save_l.is_err():
+			return _err(save_l.error_code if not save_l.error_code.is_empty() else "save_failed")
 		return _ok({"status": "pending"})
 
-	# answer == "yes": add confirmed node + confirmed edge
+	# answer == "yes": add confirmed node + confirmed edge (transactional)
+	var snap: Dictionary = _capture_snapshot()
 	var from_id: String = str(target.get("from", ""))
 	var new_label: String = str(target.get("to_label", "")).strip_edges().left(80)
 	var rel: String = str(target.get("relation", "related_to"))
-	_suggestions[target_idx]["status"] = "accepted"
 
 	var node_id: String = _next_id("n")
 	var from_node: NodeScript = _graph_service.get_graph().find_node(from_id)
@@ -495,7 +551,7 @@ func answer_suggestion(suggestion_id: String, answer: String) -> Dictionary:
 	var pos3: Vector3 = _clamp_position(base_pos + Vector3(0.9, 0.0, 0.7), false)
 
 	var add_res: ResultScript = _graph_service.add_node(
-		new_label,
+		new_label.left(GraphServiceScript.MAX_LABEL_LENGTH),
 		NodeScript.DEFAULT_IMPORTANCE,
 		NodeScript.SOURCE_TEEN_LABEL,
 		"",
@@ -503,12 +559,15 @@ func answer_suggestion(suggestion_id: String, answer: String) -> Dictionary:
 		node_id
 	)
 	if add_res.is_err():
+		_restore_snapshot(snap)
 		return _err("unknown_suggestion")
 
+	_suggestions[target_idx]["status"] = "accepted"
 	var n: NodeScript = add_res.value as NodeScript
 	n.position = Vector2(pos3.x, pos3.z)
 	n.size_scale = clampf(0.55, NodeScript.MIN_SIZE_SCALE, NodeScript.MAX_SIZE_SCALE)
 	n.updated_at = _now_iso()
+	n.extra_fields["frontend_label"] = new_label
 	n.extra_fields["frontend_category"] = "unknown"
 	n.extra_fields["frontend_status"] = "confirmed"
 	n.extra_fields["frontend_source"] = "user"
@@ -523,17 +582,20 @@ func answer_suggestion(suggestion_id: String, answer: String) -> Dictionary:
 	n.extra_fields["bridge_to_main"] = false
 	n.extra_fields["bridge_provenance"] = ""
 	n.extra_fields["placed_by"] = "generator"
-	n.extra_fields["created_this_session"] = true
+	_session_node_ids[n.id] = true
 
 	var edge_res: ResultScript = _graph_service.connect_nodes(from_id, n.id, true)
 	var result: Dictionary = _ok({"status": "accepted", "node": _node_dict(n)})
 	if edge_res.is_ok():
 		var e: EdgeScript = edge_res.value as EdgeScript
 		e.relation = rel if not rel.is_empty() else "related_to"
-		e.provenance = "suggestion_accepted_by_user"
+		e.provenance = EdgeScript.PROVENANCE_TEEN_CONFIRMED
+		e.extra_fields["frontend_provenance"] = "suggestion_accepted_by_user"
 		result["edge"] = _edge_dict(e)
 
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return result
 
 
@@ -550,7 +612,8 @@ func get_story_for(concern_id: String) -> Dictionary:
 
 	# Req 15.2 / 15.9: Acute-crisis concerns (or classifier error) are excluded from Story matching
 	if _safety_classifier != null:
-		var combined_text: String = "%s %s" % [n.label, str(n.extra_fields.get("user_words", ""))]
+		var full_lbl: String = str(n.extra_fields.get("frontend_label", n.label))
+		var combined_text: String = "%s %s" % [full_lbl, str(n.extra_fields.get("user_words", ""))]
 		var sres: SafetyClassifierScript.SafetyResult = _safety_classifier.classify(combined_text)
 		if sres.is_acute_crisis or sres.is_error():
 			return {}
@@ -603,32 +666,42 @@ func get_preferences() -> Dictionary:
 func set_preference(key: String, value: Variant) -> Dictionary:
 	if not _prefs.has(key):
 		return _err("unknown_preference")
+	var prev_val: Variant = _prefs[key]
 	_prefs[key] = value
 	if _persist_on_mutate and _graph_repository != null:
 		var g: GraphScript = _graph_service.get_graph()
+		var prev_g_prefs: Dictionary = g.preferences.duplicate(true)
 		g.preferences = _prefs.duplicate(true)
-		_graph_repository.save_graph(g)
+		var save_res: ResultScript = _graph_repository.save_graph(g)
+		if save_res.is_err():
+			_prefs[key] = prev_val
+			g.preferences = prev_g_prefs
+			return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _ok()
 
 
 func delete_session() -> Dictionary:
+	var snap: Dictionary = _capture_snapshot()
 	var to_remove: Array[String] = []
 	for n: NodeScript in _graph_service.get_graph().nodes:
-		if bool(n.extra_fields.get("created_this_session", false)):
+		if _session_node_ids.has(n.id):
 			to_remove.append(n.id)
 	for nid: String in to_remove:
 		var node: NodeScript = _graph_service.get_graph().find_node(nid)
 		var old_gid: String = node.stroke_group_id if node != null else ""
 		_graph_service.delete_node(nid)
+		_session_node_ids.erase(nid)
 		if not old_gid.is_empty():
-			_stroke_group_payloads.erase(old_gid)
+			_remove_domain_stroke_group(old_gid)
 		var keep_s: Array[Dictionary] = []
 		for s: Dictionary in _suggestions:
 			if str(s.get("from", "")) != nid:
 				keep_s.append(s)
 		_suggestions = keep_s
 	_steps.clear()
-	_persist_and_notify()
+	var save_res: ResultScript = _persist_and_notify(snap)
+	if save_res.is_err():
+		return _err(save_res.error_code if not save_res.error_code.is_empty() else "save_failed")
 	return _ok({"scope": "session"})
 
 
@@ -644,6 +717,7 @@ func delete_all_data() -> Dictionary:
 	_graph_service.replace_graph(empty_graph)
 	_suggestions.clear()
 	_stroke_group_payloads.clear()
+	_session_node_ids.clear()
 	_steps.clear()
 	_personal_vocabulary.clear()
 	world_changed.emit()
@@ -749,7 +823,7 @@ func _load_fixture_json(path: String) -> void:
 		n.extra_fields["bridge_to_main"] = bool(vis.get("bridge_to_main", false))
 		n.extra_fields["bridge_provenance"] = str(vis.get("bridge_provenance", ""))
 		n.extra_fields["placed_by"] = str(vis.get("placed_by", "generator"))
-		n.extra_fields["created_this_session"] = false
+		n.extra_fields["frontend_label"] = lbl
 		if not gid.is_empty():
 			for sg: StrokeGroupScript in _graph_service.get_graph().stroke_groups:
 				if sg.id == gid:
@@ -768,7 +842,8 @@ func _load_fixture_json(path: String) -> void:
 			if not str(ed.get("id", "")).is_empty():
 				e.id = str(ed["id"])
 			e.relation = str(ed.get("relation", "related_to"))
-			e.provenance = str(ed.get("provenance", "user"))
+			e.provenance = EdgeScript.PROVENANCE_TEEN_CONFIRMED
+			e.extra_fields["frontend_provenance"] = str(ed.get("provenance", "user"))
 
 	for raw_s: Variant in d.get("suggestions", []):
 		if raw_s is Dictionary:
@@ -780,12 +855,18 @@ func _load_fixture_json(path: String) -> void:
 			var pks: String = str(pk)
 			if _prefs.has(pks):
 				_prefs[pks] = raw_prefs[pk]
+	_session_node_ids.clear()
+	_sync_id_counter_from_graph()
 
 
 func _load_from_repository() -> void:
 	var res: ResultScript = _graph_repository.load_graph()
 	if res.is_err():
+		# Fail closed: never overwrite existing stored bytes after a failed load
+		_persist_on_mutate = false
+		_last_load_error = res.error_code if not res.error_code.is_empty() else "load_failed"
 		return
+	_last_load_error = ""
 	var outcome: GraphRepositoryScript.LoadOutcome = res.value as GraphRepositoryScript.LoadOutcome
 	_graph_service.replace_graph(outcome.graph)
 	_world_id = str(outcome.graph.world_extra_fields.get("id", "w-demo"))
@@ -803,16 +884,100 @@ func _load_from_repository() -> void:
 			var pks: String = str(pk)
 			if _prefs.has(pks):
 				_prefs[pks] = outcome.graph.preferences[pk]
+	_session_node_ids.clear()
+	_sync_id_counter_from_graph()
 
 
-func _persist_and_notify() -> void:
+func _capture_snapshot() -> Dictionary:
+	return {
+		"graph": _graph_service.get_graph().clone(),
+		"suggestions": _suggestions.duplicate(true),
+		"stroke_group_payloads": _stroke_group_payloads.duplicate(true),
+		"session_node_ids": _session_node_ids.duplicate(true),
+		"prefs": _prefs.duplicate(true),
+		"personal_vocabulary": _personal_vocabulary.duplicate(),
+		"id_counter": _id_counter,
+	}
+
+
+func _restore_snapshot(snap: Dictionary) -> void:
+	if snap.has("graph") and snap["graph"] is GraphScript:
+		_graph_service.replace_graph(snap["graph"] as GraphScript)
+	_suggestions.clear()
+	for s: Variant in snap.get("suggestions", []):
+		if s is Dictionary:
+			_suggestions.append((s as Dictionary).duplicate(true))
+	_stroke_group_payloads = (snap.get("stroke_group_payloads", {}) as Dictionary).duplicate(true)
+	_session_node_ids = (snap.get("session_node_ids", {}) as Dictionary).duplicate(true)
+	_prefs = (snap.get("prefs", {}) as Dictionary).duplicate(true)
+	_personal_vocabulary.clear()
+	for v: Variant in snap.get("personal_vocabulary", []):
+		_personal_vocabulary.append(str(v))
+	_id_counter = int(snap.get("id_counter", _id_counter))
+
+
+func _persist_and_notify(snap: Dictionary = {}) -> ResultScript:
 	if _persist_on_mutate and _graph_repository != null:
 		var g: GraphScript = _graph_service.get_graph()
 		g.world_extra_fields["id"] = _world_id
 		g.extra_fields["suggestions"] = _suggestions.duplicate(true)
 		g.preferences = _prefs.duplicate(true)
-		_graph_repository.save_graph(g)
+		var save_res: ResultScript = _graph_repository.save_graph(g)
+		if save_res.is_err():
+			if not snap.is_empty():
+				_restore_snapshot(snap)
+			return save_res
 	world_changed.emit()
+	return ResultScript.success(true) as ResultScript
+
+
+func _allocate_unique_group_id(candidate: String) -> String:
+	var clean: String = candidate.strip_edges()
+	if not clean.is_empty() and not _group_id_exists(clean):
+		return clean
+	var next_gid: String = _next_id("g")
+	while _group_id_exists(next_gid):
+		next_gid = _next_id("g")
+	return next_gid
+
+
+func _group_id_exists(gid: String) -> bool:
+	if _stroke_group_payloads.has(gid):
+		return true
+	for sg: StrokeGroupScript in _graph_service.get_graph().stroke_groups:
+		if sg.id == gid:
+			return true
+	return false
+
+
+func _remove_domain_stroke_group(gid: String) -> void:
+	_stroke_group_payloads.erase(gid)
+	var g: GraphScript = _graph_service.get_graph()
+	var keep: Array[StrokeGroupScript] = []
+	for sg: StrokeGroupScript in g.stroke_groups:
+		if sg.id != gid:
+			keep.append(sg)
+	g.stroke_groups = keep
+
+
+func _sync_id_counter_from_graph() -> void:
+	var g: GraphScript = _graph_service.get_graph()
+	for n: NodeScript in g.nodes:
+		_bump_counter_for_id(n.id)
+	for e: EdgeScript in g.edges:
+		_bump_counter_for_id(e.id)
+	for sg: StrokeGroupScript in g.stroke_groups:
+		_bump_counter_for_id(sg.id)
+	for gid: Variant in _stroke_group_payloads.keys():
+		_bump_counter_for_id(str(gid))
+
+
+func _bump_counter_for_id(id_str: String) -> void:
+	if id_str.length() < 2:
+		return
+	var suffix: String = id_str.substr(1)
+	if suffix.is_valid_int():
+		_id_counter = maxi(_id_counter, int(suffix))
 
 
 func _upsert_domain_stroke_group(gid: String, node_id: String, payload: Dictionary) -> void:
@@ -840,14 +1005,15 @@ func _drawing_asset(n: NodeScript) -> String:
 
 
 func _node_dict(n: NodeScript) -> Dictionary:
-	var has_lbl: bool = not n.label.strip_edges().is_empty()
-	var uw: String = str(n.extra_fields.get("user_words", n.label)).strip_edges()
+	var display_lbl: String = str(n.extra_fields.get("frontend_label", n.label))
+	var has_lbl: bool = not display_lbl.strip_edges().is_empty()
+	var uw: String = str(n.extra_fields.get("user_words", display_lbl)).strip_edges()
 	var pos3: Vector3 = _get_pos3(n)
 	var col: Color = Color.from_string(str(n.extra_fields.get("color", "#B8B4C8")), Color("#B8B4C8"))
 	return {
 		"id": n.id,
 		"stroke_group_id": _str_or_null(n.stroke_group_id),
-		"label": _str_or_null(n.label) if has_lbl else null,
+		"label": _str_or_null(display_lbl) if has_lbl else null,
 		"category": str(n.extra_fields.get("frontend_category", _meaning_to_category(n.meaning_state))),
 		"status": str(n.extra_fields.get("frontend_status", "confirmed" if has_lbl else "unconfirmed")),
 		"source": str(n.extra_fields.get("frontend_source", "user" if has_lbl else "drawing")),
@@ -869,13 +1035,14 @@ func _node_dict(n: NodeScript) -> Dictionary:
 
 
 func _edge_dict(e: EdgeScript) -> Dictionary:
+	var front_prov: String = str(e.extra_fields.get("frontend_provenance", "user"))
 	return {
 		"id": e.id,
 		"from": e.from_id,
 		"to": e.to_id,
 		"relation": e.relation if not e.relation.is_empty() else "related_to",
 		"status": e.status,
-		"provenance": e.provenance if not e.provenance.is_empty() else "user",
+		"provenance": front_prov if not front_prov.is_empty() else "user",
 	}
 
 
