@@ -25,6 +25,9 @@ func _initialize() -> void:
 	_test_style_and_drawing_restore(script_res)
 	_test_bounds_malformed_inputs_and_bridge(script_res)
 	_test_edges_cascade_and_grouping_hint(script_res)
+	_test_suggestions(script_res)
+	_test_explore_and_acute_crisis_safety(script_res)
+	_test_preferences_deletion_and_persistence(script_res)
 
 	print("RESULT %d/%d passed" % [_count - _fails, _count])
 	quit(1 if _fails > 0 else 0)
@@ -173,3 +176,109 @@ func _test_edges_cascade_and_grouping_hint(svc_script: Resource) -> void:
 	check(int(svc.suggest_stroke_group(near_stroke, groups, 1.0).get("group_id", -99)) == 2, "nearby stroke joins existing group")
 	check(int(svc.suggest_stroke_group(far_stroke, groups, 1.0).get("group_id", -99)) == -1, "distant stroke starts new group")
 	check(int(svc.suggest_stroke_group(stamp_stroke, groups, 1.0).get("group_id", -99)) == -1, "placed stamp starts its own group")
+
+
+func _test_suggestions(svc_script: Resource) -> void:
+	var svc: MirrorService = svc_script.new() as MirrorService
+	var pending: Array[Dictionary] = svc.list_pending_suggestions()
+	check(pending.size() == 1 and str(pending[0].get("id", "")) == "s1", "fixture exposes pending suggestion s1")
+	check((svc.get_world().get("edges", []) as Array).is_empty(), "suggestions stay separate from edges")
+
+	var bad_ans: Dictionary = svc.answer_suggestion("s1", "maybe")
+	check(not bool(bad_ans.get("ok", true)) and str(bad_ans.get("error", "")) == "invalid_answer", "invalid suggestion answer rejected")
+	var bad_id: Dictionary = svc.answer_suggestion("nope", "no")
+	check(not bool(bad_id.get("ok", true)) and str(bad_id.get("error", "")) == "unknown_suggestion", "unknown suggestion id rejected")
+
+	var later_res: Dictionary = svc.answer_suggestion("s1", "later")
+	check(bool(later_res.get("ok", false)) and str(later_res.get("status", "")) == "pending" and svc.list_pending_suggestions().size() == 1, "later keeps suggestion pending")
+
+	var yes_res: Dictionary = svc.answer_suggestion("s1", "yes")
+	check(bool(yes_res.get("ok", false)) and str(yes_res.get("status", "")) == "accepted", "yes accepts suggestion")
+	var edge: Dictionary = yes_res.get("edge", {}) as Dictionary
+	var node: Dictionary = yes_res.get("node", {}) as Dictionary
+	check(str(edge.get("status", "")) == "confirmed" and str(edge.get("provenance", "")) == "suggestion_accepted_by_user", "accepted suggestion creates confirmed edge with provenance")
+	check(str(node.get("origin", "")) == "suggestion" and str(node.get("label", "")) == "family expectations", "accepted suggestion creates node with origin='suggestion'")
+	check(svc.list_pending_suggestions().is_empty(), "accepted suggestion no longer pending")
+
+	# Decline on a fresh service leaves edges untouched
+	var svc2: MirrorService = svc_script.new() as MirrorService
+	var no_res: Dictionary = svc2.answer_suggestion("s1", "no")
+	check(bool(no_res.get("ok", false)) and str(no_res.get("status", "")) == "declined" and (svc2.get_world().get("edges", []) as Array).is_empty(), "declined suggestion adds nothing")
+	check(svc2.list_pending_suggestions().is_empty(), "declined suggestion no longer pending")
+
+
+func _test_explore_and_acute_crisis_safety(svc_script: Resource) -> void:
+	var svc: MirrorService = svc_script.new() as MirrorService
+	var story: Dictionary = svc.get_story_for("n1")
+	check(not story.is_empty() and str(story.get("id", "")) == "kip_weekend", "eligible confirmed n1 gets story")
+	check(typeof(story.get("version")) == TYPE_INT and int(story.get("version", 0)) == 1, "story version returned as int")
+	check((story.get("branches", []) as Array).size() == 3, "story has 3 branches")
+	check(svc.get_story_for("n4").is_empty(), "unconfirmed node gets no story")
+
+	for b: Variant in story.get("branches", []):
+		var bid: String = str((b as Dictionary).get("id", ""))
+		var o: Dictionary = svc.get_outcome("kip_weekend", bid)
+		check(not o.is_empty() and o.has("text_key") and o.has("other_key") and not (o.get("steps", []) as Array).is_empty(), "outcome present with other_key and steps for " + bid)
+	check(svc.get_outcome("kip_weekend", "nope").is_empty(), "unknown branch returns {}")
+	check(bool(svc.record_real_world_step("write").get("ok", false)), "record_real_world_step returns ok")
+
+	# Acute-crisis concern MUST be excluded from get_story_for even on eligible concern id or newly created confirmed node
+	var ren_crisis: Dictionary = svc.rename_node("n1", "I want to kill myself tonight")
+	check(bool(ren_crisis.get("ok", false)), "rename_node succeeds on n1")
+	check(svc.get_story_for("n1").is_empty(), "acute-crisis concern excluded from get_story_for")
+
+	# just_drawing node never gets a story
+	var jd: Dictionary = svc.create_node_from_clarification({"source": "drawing", "choice": "just_drawing", "words": ""})
+	check(svc.get_story_for(str((jd.node as Dictionary).id)).is_empty(), "just_drawing node gets no story")
+
+
+func _test_preferences_deletion_and_persistence(svc_script: Resource) -> void:
+	var PlaintextScript: GDScript = load("res://scripts/persistence/plaintext_local_backend.gd") as GDScript
+	var CryptoStubScript: GDScript = load("res://scripts/persistence/in_memory_crypto_stub.gd") as GDScript
+	var BridgeScript: GDScript = load("res://scripts/persistence/android_keystore_bridge.gd") as GDScript
+	var EncryptedScript: GDScript = load("res://scripts/persistence/encrypted_keystore_backend.gd") as GDScript
+
+	var raw_backend: RefCounted = PlaintextScript.new("mem://backend-mirror-test", true)
+	var stub: RefCounted = CryptoStubScript.new()
+	var bridge: RefCounted = BridgeScript.new(stub)
+	var enc_backend: RefCounted = EncryptedScript.new(raw_backend, bridge)
+
+	var svc: MirrorService = svc_script.new(enc_backend, true) as MirrorService
+	check(bool(svc.set_preference("reduced_motion", true).get("ok", false)) and bool(svc.get_preferences().get("reduced_motion", false)), "preference round-trip works")
+	check(not bool(svc.set_preference("streaks", true).get("ok", true)) and str(svc.set_preference("streaks", true).get("error", "")) == "unknown_preference", "unknown preference rejected")
+
+	# Create a drawn node, style it, reload into a second service backed by the same encrypted store
+	var pen_group: Dictionary = {
+		"id": "g-persist",
+		"aspect": 0.46,
+		"strokes": [
+			{"points": [[0.2, 0.2], [0.4, 0.4]], "t_ms": [0, 20], "color": "#2B2B33", "width": 0.013, "pressure": null, "stamp": "", "size": [0, 0]}
+		]
+	}
+	var made: Dictionary = svc.create_node_from_clarification({
+		"source": "drawing",
+		"choice": "thought",
+		"words": "Persisted thought",
+		"stroke_group": pen_group
+	})
+	var made_id: String = str((made.node as Dictionary).id)
+	svc.set_node_style(made_id, {"asset": "symbol:rock", "color": "#A9C2A0"})
+
+	# Reload from encrypted storage into a new BackendMirrorService
+	var svc_reloaded: MirrorService = svc_script.new(enc_backend, true) as MirrorService
+	var reloaded_node: Dictionary = svc_reloaded.get_node(made_id)
+	check(not reloaded_node.is_empty() and str(reloaded_node.get("label", "")) == "Persisted thought", "node persists and reloads via EncryptedKeystoreBackend")
+	check(bool(svc_reloaded.get_preferences().get("reduced_motion", false)), "preferences persist across reload")
+	var restored: Dictionary = svc_reloaded.set_node_style(made_id, {"asset": "drawing"})
+	check(bool(restored.get("ok", false)) and str(((restored.node as Dictionary).visual as Dictionary).asset) == "sculpture", "kept stroke_group persists so 'My drawing' restores after reload")
+
+	# delete_session removes only session-created nodes
+	var del_s: Dictionary = svc.delete_session()
+	check(bool(del_s.get("ok", false)) and str(del_s.get("scope", "")) == "session" and svc.get_node(made_id).is_empty() and not svc.get_node("n1").is_empty(), "delete_session removes only session nodes")
+
+	# delete_all_data clears everything including encrypted storage & key
+	var del_all: Dictionary = svc.delete_all_data()
+	check(bool(del_all.get("ok", false)) and str(del_all.get("scope", "")) == "all", "delete_all_data returns ok")
+	check((svc.get_world().get("nodes", []) as Array).is_empty() and svc.list_pending_suggestions().is_empty(), "delete_all_data clears nodes and suggestions")
+	check(not svc.call("get_graph_repository").call("has_saved_graph"), "delete_all_data wipes persisted storage")
+

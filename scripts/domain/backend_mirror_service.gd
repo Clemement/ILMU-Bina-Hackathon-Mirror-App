@@ -14,9 +14,23 @@ const AndroidKeystoreBridgeScript := preload("res://scripts/persistence/android_
 const GraphRepositoryScript := preload("res://scripts/persistence/graph_repository.gd")
 const ObjectShapesScript := preload("res://scripts/generation/object_shapes.gd")
 const IslandGeneratorScript := preload("res://scripts/generation/island_generator.gd")
+const SafetyClassifierScript := preload("res://scripts/safety/safety_classifier.gd")
+const HelpPathwayRepoScript := preload("res://scripts/safety/help_pathway_repository.gd")
 
 const FIXTURE_PATH: String = "res://content/scenarios/demo_fixture.json"
+const STORY_PATH: String = "res://content/scenarios/demo_story_kip.json"
 const METAPHORS_PATH: String = "res://content/metaphors.json"
+const DEFAULT_PREFS: Dictionary = {
+	"reduced_motion": false,
+	"low_graphics": false,
+	"hide_intense": false,
+	"text_scale": 1.0,
+	"personal_vocabulary_opt_in": false,
+	"decorations": "light",
+	"local_set": false,
+	"music_box_sound": true,
+	"privacy_seen": false,
+}
 const CATEGORIES: Array[String] = [
 	"situation",
 	"thought",
@@ -36,7 +50,13 @@ const GROUP_MARGIN: float = 0.05
 var _graph_service: GraphServiceScript = null
 var _storage_backend: StorageBackendScript = null
 var _graph_repository: GraphRepositoryScript = null
+var _safety_classifier: SafetyClassifierScript = null
+var _help_pathway_repository: HelpPathwayRepoScript = null
 var _metaphors: Array[String] = []
+var _story: Dictionary = {}
+var _prefs: Dictionary = {}
+var _steps: Array[String] = []
+var _personal_vocabulary: Array[String] = []
 var _suggestions: Array[Dictionary] = []
 var _stroke_group_payloads: Dictionary = {} # group_id -> Dictionary
 var _id_counter: int = 100
@@ -64,12 +84,29 @@ func _init(
 		_persist_on_mutate = false
 
 	_graph_repository = GraphRepositoryScript.new(_storage_backend)
+	_safety_classifier = SafetyClassifierScript.new()
+	_safety_classifier.load_from_file()
+	_help_pathway_repository = HelpPathwayRepoScript.new()
+	_help_pathway_repository.load_from_file()
+
+	_prefs = DEFAULT_PREFS.duplicate(true)
 	_load_metaphors()
+	_story = _read_json(STORY_PATH)
 
 	if _graph_repository.has_saved_graph():
 		_load_from_repository()
 	elif p_load_fixture:
 		_load_fixture_json(FIXTURE_PATH)
+
+
+func reset_demo() -> void:
+	_prefs = DEFAULT_PREFS.duplicate(true)
+	_load_metaphors()
+	_story = _read_json(STORY_PATH)
+	_steps.clear()
+	_personal_vocabulary.clear()
+	_load_fixture_json(FIXTURE_PATH)
+	world_changed.emit()
 
 
 func get_graph_service() -> GraphServiceScript:
@@ -78,6 +115,14 @@ func get_graph_service() -> GraphServiceScript:
 
 func get_graph_repository() -> GraphRepositoryScript:
 	return _graph_repository
+
+
+func get_safety_classifier() -> SafetyClassifierScript:
+	return _safety_classifier
+
+
+func get_help_pathway_repository() -> HelpPathwayRepoScript:
+	return _help_pathway_repository
 
 
 # --- world (read) --------------------------------------------------------------------------
@@ -236,6 +281,9 @@ func create_node_from_clarification(payload: Dictionary) -> Dictionary:
 		stored_group["id"] = gid_key
 		_stroke_group_payloads[gid_key] = stored_group
 		_upsert_domain_stroke_group(gid_key, n.id, stored_group)
+
+	if bool(_prefs.get("personal_vocabulary_opt_in", false)) and not final_label.is_empty():
+		_personal_vocabulary.append(final_label)
 
 	_persist_and_notify()
 	return _node_result(n.id)
@@ -400,6 +448,208 @@ func set_bridge(node_id: String, on: bool, provenance: String) -> Dictionary:
 	return _node_result(node_id)
 
 
+# --- suggestions (separate from the confirmed graph) ---------------------------------------
+
+func list_pending_suggestions() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var g: GraphScript = _graph_service.get_graph()
+	for s: Dictionary in _suggestions:
+		if str(s.get("status", "")) == "pending" and g.find_node(str(s.get("from", ""))) != null:
+			out.append(s.duplicate(true))
+	return out
+
+
+func answer_suggestion(suggestion_id: String, answer: String) -> Dictionary:
+	if not ["yes", "no", "later"].has(answer):
+		return _err("invalid_answer")
+
+	var target: Dictionary = {}
+	var target_idx: int = -1
+	for i: int in range(_suggestions.size()):
+		if str(_suggestions[i].get("id", "")) == suggestion_id:
+			target = _suggestions[i]
+			target_idx = i
+			break
+	if target_idx == -1:
+		return _err("unknown_suggestion")
+
+	if answer == "no":
+		_suggestions[target_idx]["status"] = "declined"
+		_persist_and_notify()
+		return _ok({"status": "declined"})
+
+	if answer == "later":
+		_suggestions[target_idx]["status"] = "pending"
+		_persist_and_notify()
+		return _ok({"status": "pending"})
+
+	# answer == "yes": add confirmed node + confirmed edge
+	var from_id: String = str(target.get("from", ""))
+	var new_label: String = str(target.get("to_label", "")).strip_edges().left(80)
+	var rel: String = str(target.get("relation", "related_to"))
+	_suggestions[target_idx]["status"] = "accepted"
+
+	var node_id: String = _next_id("n")
+	var from_node: NodeScript = _graph_service.get_graph().find_node(from_id)
+	var base_pos: Vector3 = _get_pos3(from_node) if from_node != null else Vector3.ZERO
+	var pos3: Vector3 = _clamp_position(base_pos + Vector3(0.9, 0.0, 0.7), false)
+
+	var add_res: ResultScript = _graph_service.add_node(
+		new_label,
+		NodeScript.DEFAULT_IMPORTANCE,
+		NodeScript.SOURCE_TEEN_LABEL,
+		"",
+		NodeScript.MEANING_UNKNOWN,
+		node_id
+	)
+	if add_res.is_err():
+		return _err("unknown_suggestion")
+
+	var n: NodeScript = add_res.value as NodeScript
+	n.position = Vector2(pos3.x, pos3.z)
+	n.size_scale = clampf(0.55, NodeScript.MIN_SIZE_SCALE, NodeScript.MAX_SIZE_SCALE)
+	n.updated_at = _now_iso()
+	n.extra_fields["frontend_category"] = "unknown"
+	n.extra_fields["frontend_status"] = "confirmed"
+	n.extra_fields["frontend_source"] = "user"
+	n.extra_fields["frontend_origin"] = "suggestion"
+	n.extra_fields["user_words"] = new_label
+	n.extra_fields["asset"] = "mark"
+	n.extra_fields["frontend_size"] = 0.55
+	n.extra_fields["color"] = "#c9c3b6"
+	n.extra_fields["color_chosen"] = false
+	n.extra_fields["position_3d"] = [pos3.x, pos3.y, pos3.z]
+	n.extra_fields["detached"] = false
+	n.extra_fields["bridge_to_main"] = false
+	n.extra_fields["bridge_provenance"] = ""
+	n.extra_fields["placed_by"] = "generator"
+	n.extra_fields["created_this_session"] = true
+
+	var edge_res: ResultScript = _graph_service.connect_nodes(from_id, n.id, true)
+	var result: Dictionary = _ok({"status": "accepted", "node": _node_dict(n)})
+	if edge_res.is_ok():
+		var e: EdgeScript = edge_res.value as EdgeScript
+		e.relation = rel if not rel.is_empty() else "related_to"
+		e.provenance = "suggestion_accepted_by_user"
+		result["edge"] = _edge_dict(e)
+
+	_persist_and_notify()
+	return result
+
+
+# --- explore (story engine, safety-gated) --------------------------------------------------
+
+func get_story_for(concern_id: String) -> Dictionary:
+	var n: NodeScript = _graph_service.get_graph().find_node(concern_id)
+	if n == null:
+		return {}
+	var status: String = str(n.extra_fields.get("frontend_status", "unconfirmed"))
+	var cat: String = str(n.extra_fields.get("frontend_category", "unknown"))
+	if status != "confirmed" or cat == "just_drawing":
+		return {}
+
+	# Req 15.2 / 15.9: Acute-crisis concerns (or classifier error) are excluded from Story matching
+	if _safety_classifier != null:
+		var combined_text: String = "%s %s" % [n.label, str(n.extra_fields.get("user_words", ""))]
+		var sres: SafetyClassifierScript.SafetyResult = _safety_classifier.classify(combined_text)
+		if sres.is_acute_crisis or sres.is_error():
+			return {}
+
+	var eligible: Array = _story.get("eligible_concerns", []) as Array if _story.get("eligible_concerns") is Array else []
+	if not eligible.has(concern_id):
+		return {}
+
+	var out: Dictionary = {
+		"id": str(_story.get("id", "")),
+		"version": int(_story.get("version", 1)),
+		"reviewed_status": str(_story.get("reviewed_status", "unreviewed_demo")),
+		"title_key": str(_story.get("title_key", "")),
+		"character_key": str(_story.get("character_key", "")),
+		"setup_key": str(_story.get("setup_key", "")),
+		"branches": (_story.get("branches", []) as Array).duplicate(true),
+	}
+	return out
+
+
+func get_outcome(story_id: String, branch_id: String) -> Dictionary:
+	if story_id != str(_story.get("id", "")):
+		return {}
+	var outcomes: Dictionary = _story.get("outcomes", {}) as Dictionary if _story.get("outcomes") is Dictionary else {}
+	if not outcomes.has(branch_id):
+		return {}
+	var raw_o: Variant = outcomes[branch_id]
+	if not (raw_o is Dictionary):
+		return {}
+	var o: Dictionary = (raw_o as Dictionary).duplicate(true)
+	if not o.has("other_key") or str(o.get("other_key", "")).is_empty():
+		return {}
+	o["story_id"] = story_id
+	o["branch_id"] = branch_id
+	o["steps"] = (_story.get("steps", []) as Array).duplicate(true)
+	return o
+
+
+func record_real_world_step(step_id: String) -> Dictionary:
+	_steps.append(step_id)
+	return _ok()
+
+
+# --- preferences / deletion ----------------------------------------------------------------
+
+func get_preferences() -> Dictionary:
+	return _prefs.duplicate(true)
+
+
+func set_preference(key: String, value: Variant) -> Dictionary:
+	if not _prefs.has(key):
+		return _err("unknown_preference")
+	_prefs[key] = value
+	if _persist_on_mutate and _graph_repository != null:
+		var g: GraphScript = _graph_service.get_graph()
+		g.preferences = _prefs.duplicate(true)
+		_graph_repository.save_graph(g)
+	return _ok()
+
+
+func delete_session() -> Dictionary:
+	var to_remove: Array[String] = []
+	for n: NodeScript in _graph_service.get_graph().nodes:
+		if bool(n.extra_fields.get("created_this_session", false)):
+			to_remove.append(n.id)
+	for nid: String in to_remove:
+		var node: NodeScript = _graph_service.get_graph().find_node(nid)
+		var old_gid: String = node.stroke_group_id if node != null else ""
+		_graph_service.delete_node(nid)
+		if not old_gid.is_empty():
+			_stroke_group_payloads.erase(old_gid)
+		var keep_s: Array[Dictionary] = []
+		for s: Dictionary in _suggestions:
+			if str(s.get("from", "")) != nid:
+				keep_s.append(s)
+		_suggestions = keep_s
+	_steps.clear()
+	_persist_and_notify()
+	return _ok({"scope": "session"})
+
+
+func delete_all_data() -> Dictionary:
+	if _graph_repository != null:
+		var del_res: ResultScript = _graph_repository.delete_all_data(true)
+		if del_res.is_err():
+			return _err(del_res.error_code if not del_res.error_code.is_empty() else "delete_failed")
+	var cur: GraphScript = _graph_service.get_graph()
+	var empty_graph: GraphScript = GraphScript.new(cur.world_seed, cur.generator_version)
+	empty_graph.world_extra_fields["id"] = _world_id
+	empty_graph.preferences = _prefs.duplicate(true)
+	_graph_service.replace_graph(empty_graph)
+	_suggestions.clear()
+	_stroke_group_payloads.clear()
+	_steps.clear()
+	_personal_vocabulary.clear()
+	world_changed.emit()
+	return _ok({"scope": "all"})
+
+
 # --- drawing / interpretation ---------------------------------------------------------------
 
 func suggest_stroke_group(stroke: Dictionary, groups: Array, _aspect: float) -> Dictionary:
@@ -524,6 +774,13 @@ func _load_fixture_json(path: String) -> void:
 		if raw_s is Dictionary:
 			_suggestions.append((raw_s as Dictionary).duplicate(true))
 
+	if d.get("preferences") is Dictionary:
+		var raw_prefs: Dictionary = d["preferences"] as Dictionary
+		for pk: Variant in raw_prefs.keys():
+			var pks: String = str(pk)
+			if _prefs.has(pks):
+				_prefs[pks] = raw_prefs[pk]
+
 
 func _load_from_repository() -> void:
 	var res: ResultScript = _graph_repository.load_graph()
@@ -541,6 +798,11 @@ func _load_from_repository() -> void:
 		for s: Variant in outcome.graph.extra_fields["suggestions"]:
 			if s is Dictionary:
 				_suggestions.append((s as Dictionary).duplicate(true))
+	if not outcome.graph.preferences.is_empty():
+		for pk: Variant in outcome.graph.preferences.keys():
+			var pks: String = str(pk)
+			if _prefs.has(pks):
+				_prefs[pks] = outcome.graph.preferences[pk]
 
 
 func _persist_and_notify() -> void:
@@ -548,6 +810,7 @@ func _persist_and_notify() -> void:
 		var g: GraphScript = _graph_service.get_graph()
 		g.world_extra_fields["id"] = _world_id
 		g.extra_fields["suggestions"] = _suggestions.duplicate(true)
+		g.preferences = _prefs.duplicate(true)
 		_graph_repository.save_graph(g)
 	world_changed.emit()
 
